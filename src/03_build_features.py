@@ -11,7 +11,7 @@ prediction later):
   - acwr               : acute (7d) / chronic (28d weekly-average) workload ratio
   - back_to_back       : 1 if days_rest <= 1
   - missed_prev_team_games : consecutive team games missed just before this one
-                             (a proxy for injury/absence — confirm via news)
+                             (within a season; a proxy for injury/absence — confirm via news)
 """
 
 from pathlib import Path
@@ -51,6 +51,8 @@ def load_boxscores() -> pd.DataFrame:
     frames = [pd.read_csv(f) for f in RAW_DIR.glob("boxscore_*.csv")]
     df = pd.concat(frames, ignore_index=True)
     df["Team"] = df["Team"].str.strip()
+    # drop the "Team" / "Total" summary rows the endpoint appends per game
+    df = df[~df["Player_ID"].isin(["Team", "Total"])].copy()
     df["minutes"] = df["Minutes"].map(parse_minutes)
     return df
 
@@ -91,14 +93,14 @@ def add_absence_streaks(df: pd.DataFrame) -> pd.DataFrame:
         .drop_duplicates()
         .sort_values(["Team", "date"])
     )
-    team_games["team_idx"] = team_games.groupby("Team").cumcount()
+    team_games["team_idx"] = team_games.groupby(["Team", "season"]).cumcount()
     df = df.merge(team_games[["season", "Team", "game_code", "team_idx"]],
                   on=["season", "Team", "game_code"])
-    df = df.sort_values(["Player_ID", "Team", "date"])
+    df = df.sort_values(["Player_ID", "Team", "season", "date"])
     played = df["minutes"] > 0
     idx = df["team_idx"].where(played)
-    prev_idx = idx.groupby([df["Player_ID"], df["Team"]]).shift(1)
-    prev_idx = prev_idx.groupby([df["Player_ID"], df["Team"]]).ffill()
+    prev_idx = idx.groupby([df["Player_ID"], df["Team"], df["season"]]).shift(1)
+    prev_idx = prev_idx.groupby([df["Player_ID"], df["Team"], df["season"]]).ffill()
     df["missed_prev_team_games"] = (df["team_idx"] - prev_idx - 1).clip(lower=0)
     return df
 
@@ -109,7 +111,9 @@ def main():
     df = box.merge(sched, on=["season", "game_code"], how="left")
     df = df.dropna(subset=["date"])
 
-    df = df.groupby("Player_ID", group_keys=False).apply(add_workload)
+    df = pd.concat(
+        [add_workload(g) for _, g in df.groupby("Player_ID")], ignore_index=True
+    )
     df = add_absence_streaks(df)
 
     out = OUT_DIR / "player_games.csv"
