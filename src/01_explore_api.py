@@ -1,18 +1,19 @@
 """
 EXPLORATION STEP — run this first.
 
-This script was WRITTEN but NOT RUN, because this (cloud) environment had
-restricted internet access this session. Run it in a Kaggle Notebook and use
-its output to verify/fix the method names and team codes used in
-02_fetch_season_data.py.
+Goal: discover the real class/method names in the euroleague_api package,
+the 2025-26 season's team codes, and the exact dataframe columns returned
+by the season-level bulk endpoints (schedule, shot data, box score stats).
 
-Goal: discover the real class/method names in the euroleague_api package and
-the 2025-26 season's team codes (for Fenerbahce, Anadolu Efes, Besiktas, and
-any other team you add later). Verify, don't guess.
-
-In Kaggle, put this in the first cell:
-    !pip install euroleague-api
-then paste this script's contents into the next cell.
+Confirmed so far (from a live run):
+  - Schedule's real method is get_schedule(season), not get_game_schedule.
+  - BoxScoreData's real class name is BoxScoreData (capital S), not
+    BoxscoreData.
+  - ShotData.get_game_shot_data(season, game_code) works and confirms
+    team code "IST" = Anadolu Efes.
+  - Both ShotData and BoxScoreData expose "_single_season" bulk methods
+    that pull a whole season in one call — much better than looping over
+    every game_code one by one.
 """
 
 from euroleague_api.schedule import Schedule
@@ -22,7 +23,7 @@ from euroleague_api.player_stats import PlayerStats
 from euroleague_api.shot_data import ShotData
 
 COMPETITION_CODE = "E"  # EuroLeague. EuroCup may be "U" per the docs.
-SEASON = 2025  # Start year of the 2025-26 season — euroleague_api seems to label seasons this way.
+SEASON = 2025  # Start year of the 2025-26 season.
 
 
 def list_public_methods(obj, name):
@@ -39,36 +40,45 @@ def main():
     player_stats = PlayerStats(COMPETITION_CODE)
     shot_data = ShotData(COMPETITION_CODE)
 
-    # 1) Print the real method names for each class.
-    #    These weren't clearly documented (especially for Schedule and
-    #    BoxScoreData) — the calls attempted below are GUESSES, unverified.
+    # 1) Print the real method names for each class (already mostly confirmed).
     list_public_methods(schedule, "Schedule")
     list_public_methods(game_stats, "GameStats")
     list_public_methods(boxscore, "BoxScoreData")
     list_public_methods(player_stats, "PlayerStats")
     list_public_methods(shot_data, "ShotData")
 
-    # 2) Try to pull the season schedule / team list.
-    #    The method is probably get_game_schedule or get_season_schedule —
-    #    use whichever actually shows up in the list above.
-    print("\n--- Trying to fetch season data (fix the method name based on the list above) ---")
+    # 2) Season schedule — confirmed method name is get_schedule.
+    print("\n--- Season schedule ---")
     try:
-        df_schedule = schedule.get_game_schedule(SEASON)  # <- VERIFY
-        print(df_schedule.head(20))
-        print("\nColumn names (look for team code / team name columns):")
-        print(df_schedule.columns.tolist())
-    except AttributeError as e:
-        print(f"Expected failure if the method name is wrong: {e}")
-        print("Check the 'Schedule methods' list above and find the right one.")
-
-    # 3) Confirmed pattern (the one call clearly verified from the README/PyPI page):
-    #    ShotData.get_game_shot_data(season, game_code)
-    print("\n--- Shot data for a single game (verified pattern) ---")
-    try:
-        df_shots = shot_data.get_game_shot_data(SEASON, 1)
-        print(df_shots.head())
+        df_schedule = schedule.get_schedule(SEASON)
+        print("Columns:", df_schedule.columns.tolist())
+        print(df_schedule.head(10))
+        team_cols = [c for c in df_schedule.columns if "team" in c.lower()]
+        print("\nTeam-related columns:", team_cols)
+        if team_cols:
+            print(df_schedule[team_cols].drop_duplicates().head(40))
     except Exception as e:
-        print(f"Error: {e}")
+        print(f"Error fetching schedule: {e}")
+
+    # 3) Full-season shot data (bulk endpoint, no need to loop per game).
+    print("\n--- Full season shot data (single_season) ---")
+    try:
+        df_shots_season = shot_data.get_game_shot_data_single_season(SEASON)
+        print("Columns:", df_shots_season.columns.tolist())
+        print(df_shots_season.head(5))
+        print("\nUnique TEAM values seen this season:", df_shots_season["TEAM"].unique())
+    except Exception as e:
+        print(f"Error fetching full-season shot data: {e}")
+
+    # 4) Full-season player boxscore stats (bulk endpoint — includes minutes played,
+    #    which is what we need for workload).
+    print("\n--- Full season player boxscore stats (single_season) ---")
+    try:
+        df_box_season = boxscore.get_players_boxscore_stats_single_season(SEASON)
+        print("Columns:", df_box_season.columns.tolist())
+        print(df_box_season.head(5))
+    except Exception as e:
+        print(f"Error fetching full-season boxscore stats: {e}")
 
 
 if __name__ == "__main__":

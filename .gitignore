@@ -1,0 +1,4 @@
+__pycache__/
+.venv/
+fetch_log.txt
+data/raw/cache/

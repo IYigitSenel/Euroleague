@@ -1,135 +1,130 @@
 """
-DATA FETCHING STEP — verify/fix the method names and team codes below based
-on 01_explore_api.py's output, then run this.
+DATA FETCHING STEP — pulls schedule, player box scores and (optionally) shot
+data for the configured teams and saves CSVs under data/raw/.
 
-For each configured team, this script pulls:
-  - the season schedule
-  - box scores for each game (minutes, points, etc. — for workload)
-  - shot data (optional, for shot charts / other analysis later)
-and saves them as CSVs under data/raw/.
-
-Same note as the other script: this was written but NOT RUN, since this
-cloud environment had no internet access this session. Run it in Kaggle.
+Verified from 01_explore_api.py's live run:
+  - Schedule.get_schedule(season) returns columns 'gamecode', 'homecode',
+    'awaycode', 'played' (strings "true"/"false"), 'round', 'gameday', 'date'.
+  - Team codes: Fenerbahce = "ULK", Anadolu Efes = "IST".
+  - The *_single_season bulk endpoints fire hundreds of requests at once and
+    hit HTTP 429 (Too Many Requests). So we go game by game, only for the
+    games our teams played, with retry/backoff and a per-game cache so a
+    re-run resumes instead of starting over.
 """
 
 import time
-import pandas as pd
 from pathlib import Path
+
+import pandas as pd
 
 from euroleague_api.schedule import Schedule
 from euroleague_api.boxscore_data import BoxScoreData
 from euroleague_api.shot_data import ShotData
 
 COMPETITION_CODE = "E"
-
-# Multiple past seasons are possible for Fenerbahce and Efes; Besiktas will
-# only have data for 2025 (the 2025-26 season) since it just returned to
-# EuroLeague after 13 seasons away.
 SEASONS = [2021, 2022, 2023, 2024, 2025]
+FETCH_SHOTS = False  # shots are big and not needed for the workload features
 
-# TODO (fill in from step 1's output):
-# Check the team-code column in the Schedule dataframe and verify these.
-# Fenerbahce's code may historically be "ULK" (from a past sponsor name,
-# Fenerbahce Ulker) — don't assume, copy the actual code from step 1's output.
-#
-# This dict is meant to grow: adding another EuroLeague team later is just
-# adding one more "Display Name": "CODE" entry here, once you've confirmed
-# its code the same way.
+# Beşiktaş has no games before its return; "BES" is unverified — check the
+# 2026 schedule's homecode/awaycode once it is published.
 TEAM_CODES = {
-    "Fenerbahce Beko": "ULK",   # <- VERIFY
-    "Anadolu Efes": "IST",      # <- VERIFY
-    "Besiktas": "BES",          # <- VERIFY (will only have games in the 2025 season)
+    "Fenerbahce Beko": "ULK",
+    "Anadolu Efes": "IST",
+    "Besiktas": "BES",  # <- VERIFY
 }
 
+SLEEP = 1.0          # seconds between successful requests
+MAX_RETRIES = 6
+BACKOFF = 5.0        # seconds, doubled on every retry
+
 RAW_DIR = Path(__file__).resolve().parent.parent / "data" / "raw"
-RAW_DIR.mkdir(parents=True, exist_ok=True)
+CACHE_DIR = RAW_DIR / "cache"
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def get_season_schedule(season: int) -> pd.DataFrame:
-    """Fetches the full season schedule. Fix the method name based on step 1's output."""
-    schedule = Schedule(COMPETITION_CODE)
-    df = schedule.get_game_schedule(season)  # <- VERIFY
-    return df
-
-
-def filter_team_games(df_schedule: pd.DataFrame, team_code: str) -> pd.DataFrame:
-    """
-    Filters the schedule down to games involving the given team.
-    Column names may differ from these guesses — check the real columns
-    from step 1's output (e.g. 'hometeam'/'homecode', 'awayteam'/'awaycode').
-    """
-    # TODO: fix based on the real column names
-    home_col = "homecode"  # <- VERIFY
-    away_col = "awaycode"  # <- VERIFY
-    mask = (df_schedule[home_col] == team_code) | (df_schedule[away_col] == team_code)
-    return df_schedule[mask].copy()
-
-
-def fetch_boxscores(season: int, game_codes: list[int]) -> pd.DataFrame:
-    """Fetches box scores (including minutes played) for the given games."""
-    boxscore = BoxScoreData(COMPETITION_CODE)
-    all_rows = []
-    for gc in game_codes:
+def with_retry(fn, *args):
+    """Calls fn(*args); on failure (e.g. 429) waits with exponential backoff."""
+    wait = BACKOFF
+    for attempt in range(1, MAX_RETRIES + 1):
         try:
-            df = boxscore.get_game_boxscore_quarter_data(season, gc)  # <- VERIFY (guessed method name)
-            df["game_code"] = gc
-            df["season"] = season
-            all_rows.append(df)
+            df = fn(*args)
+            if df is not None and len(df) > 0:
+                return df
+            raise ValueError("empty response")
         except Exception as e:
-            print(f"Could not fetch boxscore for game {season}-{gc}: {e}")
-        time.sleep(0.5)  # small delay to be polite to the API
-    if not all_rows:
-        return pd.DataFrame()
-    return pd.concat(all_rows, ignore_index=True)
+            if attempt == MAX_RETRIES:
+                print(f"  giving up on {args}: {e}")
+                return None
+            time.sleep(wait)
+            wait *= 2
 
 
-def fetch_shots(season: int, game_codes: list[int]) -> pd.DataFrame:
-    """Fetches shot data for the given games (verified pattern)."""
-    shot_data = ShotData(COMPETITION_CODE)
-    all_rows = []
+def played_team_games(df_schedule: pd.DataFrame, team_code: str) -> list[int]:
+    mask = (df_schedule["homecode"].str.strip() == team_code) | (
+        df_schedule["awaycode"].str.strip() == team_code
+    )
+    played = df_schedule["played"].astype(str).str.lower() == "true"
+    # schedule gamecodes look like "E2025_8"; the box/shot endpoints want 8
+    codes = df_schedule[mask & played]["gamecode"].astype(str).str.split("_").str[-1]
+    return sorted(codes.astype(int).unique())
+
+
+def fetch_games(kind: str, fn, season: int, game_codes: list[int]) -> pd.DataFrame:
+    """Fetches one dataframe per game, caching each to disk. Resumable."""
+    frames = []
     for gc in game_codes:
-        try:
-            df = shot_data.get_game_shot_data(season, gc)
-            df["game_code"] = gc
-            df["season"] = season
-            all_rows.append(df)
-        except Exception as e:
-            print(f"Could not fetch shot data for game {season}-{gc}: {e}")
-        time.sleep(0.5)
-    if not all_rows:
-        return pd.DataFrame()
-    return pd.concat(all_rows, ignore_index=True)
+        cache_file = CACHE_DIR / f"{kind}_{season}_{gc}.csv"
+        if cache_file.exists():
+            frames.append(pd.read_csv(cache_file))
+            continue
+        df = with_retry(fn, season, gc)
+        if df is None:
+            continue
+        df = df.copy()
+        df["game_code"] = gc
+        df["season"] = season
+        df.to_csv(cache_file, index=False)
+        frames.append(df)
+        time.sleep(SLEEP)
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
 def main():
+    schedule = Schedule(COMPETITION_CODE)
+    boxscore = BoxScoreData(COMPETITION_CODE)
+    shots = ShotData(COMPETITION_CODE)
+
     for season in SEASONS:
         print(f"\n=== Season {season} ===")
-        df_schedule = get_season_schedule(season)
+        df_schedule = with_retry(schedule.get_schedule, season)
+        if df_schedule is None:
+            print("Could not fetch schedule, skipping season.")
+            continue
         df_schedule.to_csv(RAW_DIR / f"schedule_{season}.csv", index=False)
 
         for team_name, team_code in TEAM_CODES.items():
-            df_team_games = filter_team_games(df_schedule, team_code)
-            if df_team_games.empty:
-                print(f"No games found for {team_name} ({team_code}) in {season} — "
-                      f"expected for Besiktas outside of 2025.")
+            game_codes = played_team_games(df_schedule, team_code)
+            if not game_codes:
+                print(f"{team_name} ({team_code}): no played games in {season}.")
                 continue
+            print(f"{team_name} ({team_code}): {len(game_codes)} played games.")
 
-            game_codes = df_team_games["game_code"].tolist()  # <- verify column name
-            print(f"{team_name}: found {len(game_codes)} games.")
-
-            df_box = fetch_boxscores(season, game_codes)
+            df_box = fetch_games(
+                "box", boxscore.get_players_boxscore_stats, season, game_codes
+            )
             if not df_box.empty:
-                df_box.to_csv(
-                    RAW_DIR / f"boxscore_{team_code}_{season}.csv", index=False
-                )
+                # endpoint returns both teams; keep only ours
+                df_box = df_box[df_box["Team"].str.strip() == team_code]
+                df_box.to_csv(RAW_DIR / f"boxscore_{team_code}_{season}.csv", index=False)
 
-            df_shots = fetch_shots(season, game_codes)
-            if not df_shots.empty:
-                df_shots.to_csv(
-                    RAW_DIR / f"shots_{team_code}_{season}.csv", index=False
+            if FETCH_SHOTS:
+                df_shots = fetch_games(
+                    "shots", shots.get_game_shot_data, season, game_codes
                 )
+                if not df_shots.empty:
+                    df_shots.to_csv(RAW_DIR / f"shots_{team_code}_{season}.csv", index=False)
 
-    print("\nDone. Check the data/raw/ folder.")
+    print("\nDone. Check data/raw/.")
 
 
 if __name__ == "__main__":
