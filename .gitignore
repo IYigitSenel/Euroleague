@@ -2,3 +2,6 @@ __pycache__/
 .venv/
 fetch_log.txt
 data/raw/cache/
+data/raw/boxscore_*.csv
+data/raw/schedule_*.csv
+data/processed/
