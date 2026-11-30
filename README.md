@@ -90,7 +90,8 @@ See `models/results.json` and `models/results_combined.json`; figures in `figure
 Run in order from the repo root (`pip install -r requirements.txt` first):
 
 1. `src/01_explore_api.py` — lists the real `euroleague_api` classes/methods and
-   columns (the original output is in `explore_output.txt`, UTF-16).
+   columns (a cleaned copy of its output is in `explore_output.txt`; the raw log
+   was mostly HTTP 429 errors from the bulk endpoints).
 2. `src/02_fetch_season_data.py` — EuroLeague schedules and per-game box scores
    into `data/raw/`. Game by game with exponential backoff and a resumable cache,
    because the bulk `*_single_season` endpoints hit HTTP 429.
