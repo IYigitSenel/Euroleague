@@ -75,6 +75,16 @@ See `models/results.json` and `models/results_combined.json`; figures in `figure
    by web search; some rows are flagged VERIFY / UNCONFIRMED. It is used only to
    validate the label, never for training.
 
+## Data notes
+
+- **Team codes.** The pipeline and processed tables use EuroLeague's official
+  codes: `ULK` = Fenerbahçe Beko (kept from the former sponsor name Ülker),
+  `IST` = Anadolu Efes. The hand-checked injury log is meant to be read by people,
+  so it uses `FEN` / `EFS` plus a `team_name` column; no script depends on it.
+- **Sizes:** 102 players, 4,043 EuroLeague and 4,107 BSL appearances over five
+  seasons. The injury log is deliberately small: 15 hand-checked absences, not a
+  player list.
+
 ## Pipeline
 
 Run in order from the repo root (`pip install -r requirements.txt` first):
