@@ -84,7 +84,7 @@ def top_decile_capture(y, s):
     return y[np.argsort(-s)[:k]].sum() / y.sum()
 
 
-def cluster_bootstrap_auc(y, groups, scores):
+def cluster_bootstrap_auc(y, groups, scores, metric=roc_auc_score):
     """Player-level bootstrap; the same resamples are used for every score set."""
     rng = np.random.default_rng(0)
     ids = np.unique(groups)
@@ -95,7 +95,7 @@ def cluster_bootstrap_auc(y, groups, scores):
         if y[idx].sum() in (0, len(idx)):
             continue
         for name, s in scores.items():
-            out[name].append(roc_auc_score(y[idx], s[idx]))
+            out[name].append(metric(y[idx], s[idx]))
     return {k: np.array(v) for k, v in out.items()}
 
 
@@ -145,23 +145,23 @@ def run_config(data, target, kinds=("logreg", "forest"), sets=FEATURE_SETS, verb
     return res, y
 
 
-def temporal_holdout(data, target):
+def temporal_holdout(data, target, sets=FEATURE_SETS):
     y = data[target].astype(int).to_numpy()
     train = (data["season"] <= 2023).to_numpy()
     test = ~train
     out = {"train_events": int(y[train].sum()), "test_events": int(y[test].sum()),
            "test_n": int(test.sum()), "auc": {}}
-    for name, cols in FEATURE_SETS.items():
+    for name, cols in sets.items():
         m = make_model("logreg").fit(data.loc[train, cols], y[train])
         out["auc"][name] = float(roc_auc_score(y[test], m.predict_proba(data.loc[test, cols])[:, 1]))
     return out
 
 
-def permutation_sanity_check(data, target, real_auc, n_perm=30):
+def permutation_sanity_check(data, target, real_auc, cols=None, n_perm=30):
     """Shuffled labels must give AUC ~0.5; much higher would mean the pipeline leaks."""
     y = data[target].astype(int).to_numpy()
     groups = data["Player_ID"].to_numpy()
-    cols = FEATURE_SETS["+ history"]
+    cols = cols or FEATURE_SETS["+ history"]
     rng = np.random.default_rng(0)
     aucs = []
     for _ in range(n_perm):
@@ -173,12 +173,12 @@ def permutation_sanity_check(data, target, real_auc, n_perm=30):
             "max_auc": float(aucs.max()), "frac_ge_role_only_auc": float((aucs >= real_auc).mean())}
 
 
-def coefficient_plot(data, target):
-    cols = FEATURE_SETS["+ history"]
+def coefficient_plot(data, target, cols=None, tag=""):
+    cols = cols or FEATURE_SETS["+ history"]
     y = data[target].astype(int).to_numpy()
     groups = data["Player_ID"].to_numpy()
     final = make_model("logreg").fit(data[cols], y)
-    joblib.dump({"model": final, "features": cols, "target": target}, MODELS_DIR / "logreg_full.joblib")
+    joblib.dump({"model": final, "features": cols, "target": target}, MODELS_DIR / f"logreg_full{tag}.joblib")
     coef = final[-1].coef_[0]
 
     rng = np.random.default_rng(1)
@@ -204,12 +204,12 @@ def coefficient_plot(data, target):
     ax.set_title("Diagnostic only: workload features are collinear (r up to 0.86),\n"
                  "so individual coefficients are unstable", fontsize=10)
     fig.tight_layout()
-    fig.savefig(FIG_DIR / "coefficients.png", dpi=150)
+    fig.savefig(FIG_DIR / f"coefficients{tag}.png", dpi=150)
     plt.close(fig)
     return {c: {"coef": float(v), "ci95": [float(a), float(b)]} for c, v, a, b in zip(cols, coef, lo, hi)}
 
 
-def roc_plot(y, scores):
+def roc_plot(y, scores, fname="roc_oof.png"):
     fig, ax = plt.subplots(figsize=(5.5, 5))
     for name, s in scores.items():
         fpr, tpr, _ = roc_curve(y, s)
@@ -220,7 +220,7 @@ def roc_plot(y, scores):
     ax.set_title("Out-of-fold ROC, logistic regression")
     ax.legend(loc="lower right")
     fig.tight_layout()
-    fig.savefig(FIG_DIR / "roc_oof.png", dpi=150)
+    fig.savefig(FIG_DIR / fname, dpi=150)
     plt.close(fig)
 
 

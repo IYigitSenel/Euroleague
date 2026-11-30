@@ -5,3 +5,8 @@ data/raw/cache/
 data/raw/boxscore_*.csv
 data/raw/schedule_*.csv
 data/processed/
+data/raw/domestic_*.csv
+data/raw/cache_domestic/
+fetch_domestic_log.txt
+build_combined_log.txt
+train_combined_log.txt
